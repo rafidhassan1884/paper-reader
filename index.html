@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Paper reader</title>
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --ink:#1c1b19; --soft:#6b6860; --line:#dedbd2; --acc:#1757ac; --acc-ink:#fff; --warn:#a33a1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --card:#1e2127; --ink:#ecebe7; --soft:#a3a096; --line:#33373f; --acc:#8ab6f5; --acc-ink:#10233f; --warn:#f09a7c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  header { background:var(--bg); border-bottom:1px solid var(--line); padding:10px 14px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0 6px 0 0; }
+  header input, header select { flex:1 1 130px; min-width:0; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); font:inherit; }
+  main { max-width:900px; margin:0 auto; padding:12px 10px 60px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin:10px 0; scroll-margin-top:6px; }
+  .card.open { border-color:var(--acc); }
+  .tag { font-size:13px; color:var(--soft); }
+  .tag b { color:var(--acc); font-weight:600; }
+  h2 { font-size:17px; line-height:1.3; margin:4px 0 4px; }
+  .who { font-size:14px; color:var(--soft); margin:0 0 8px; }
+  .sum { font-size:14.5px; margin:0 0 10px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  button, a.btn { font:inherit; font-weight:600; font-size:15px; min-height:42px; padding:8px 16px; border-radius:21px; border:1px solid var(--line); background:transparent; color:var(--ink); cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; }
+  button.main { background:var(--acc); color:var(--acc-ink); border-color:var(--acc); }
+  button:disabled { opacity:.5; cursor:default; }
+  .viewer { margin:12px -8px 0; scroll-margin-top:0; }
+  .viewer .bar { position:sticky; top:0; z-index:3; display:flex; gap:8px; align-items:center; padding:6px 8px; background:var(--card); border-bottom:1px solid var(--line); font-size:14px; color:var(--soft); }
+  .viewer .bar span { flex:1; }
+  .page { display:block; width:100%; margin:8px 0; background:#fff; border:1px solid var(--line); }
+  .msg { padding:14px; color:var(--soft); }
+  .err { color:var(--warn); }
+  #gate { max-width:560px; margin:30px auto; padding:0 14px; }
+  #gate input { width:100%; padding:11px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); font:inherit; margin:8px 0 12px; }
+  #gate ol { padding-left:20px; } #gate li { margin:6px 0; }
+  code { background:var(--card); border:1px solid var(--line); border-radius:5px; padding:1px 5px; font-size:14px; }
+  footer { text-align:center; padding:20px; } footer button { font-weight:400; font-size:14px; min-height:36px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header id="top" hidden>
+  <h1>Papers</h1>
+  <input id="q" type="search" placeholder="Search title, author, venue" aria-label="Search">
+  <select id="field" aria-label="Field"><option value="">All fields</option></select>
+  <select id="tier" aria-label="Tier"><option value="">All tiers</option><option value="A">Top 20%</option><option value="B">Top 50%</option></select>
+</header>
+
+<section id="gate" hidden>
+  <h1>Paper reader</h1>
+  <p>The papers are in a private GitHub repository. To read them here, this page needs a read-only key for that repository. You enter it once; it is kept only in this browser on this device and is sent only to GitHub.</p>
+  <ol>
+    <li>On GitHub open <b>Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</b>.</li>
+    <li>Repository access: <b>Only select repositories</b>, and pick the papers repository.</li>
+    <li>Permissions → Repository → <b>Contents: Read-only</b>. Nothing else.</li>
+    <li>Generate, copy the token, and paste it below.</li>
+  </ol>
+  <label for="tok">Read-only token</label>
+  <input id="tok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…">
+  <button class="main" id="save">Open the papers</button>
+  <p id="gateMsg" class="err"></p>
+</section>
+
+<main id="list"></main>
+<footer id="foot" hidden><button id="forget">Forget the token on this device</button></footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+"use strict";
+const REPO = "rafidhassan1884/research_update";
+const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);   // local test: a folder stands in for GitHub
+const API = (LOCAL ? "/mock" : "https://api.github.com") + "/repos/" + REPO + "/contents/";
+const KEY = "paper-reader-token";
+const FIELDS = { gan_power: "GaN power", gan_rf_materials: "GaN RF & materials", "3dic": "3DIC", finfet_rf: "FinFET RF", eda_ai_opensource: "EDA & AI" };
+const $ = id => document.getElementById(id);
+let papers = [], openId = null, job = 0;
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+const token = () => localStorage.getItem(KEY) || "";
+async function gh(path) {
+  const r = await fetch(API + path.split("/").map(encodeURIComponent).join("/") + "?ref=main",
+    { headers: { Authorization: "Bearer " + token(), Accept: "application/vnd.github.raw+json", "X-GitHub-Api-Version": "2022-11-28" } });
+  if (r.status === 401 || r.status === 403) throw Object.assign(new Error("GitHub refused the token (" + r.status + ")."), { auth: true });
+  if (r.status === 404) throw Object.assign(new Error("Not found. The token may not cover the papers repository."), { auth: path === "feed/papers.json" });
+  if (!r.ok) throw new Error("GitHub answered " + r.status + ".");
+  return r;
+}
+
+function el(tag, props, ...kids) {
+  const n = Object.assign(document.createElement(tag), props || {});
+  for (const k of kids) if (k != null) n.append(k);
+  return n;
+}
+
+function showGate(msg) {
+  $("gate").hidden = false; $("top").hidden = true; $("foot").hidden = true; $("list").replaceChildren();
+  $("gateMsg").textContent = msg || "";
+}
+
+async function start() {
+  if (!token()) return showGate();
+  $("gate").hidden = true;
+  $("list").replaceChildren(el("p", { className: "msg", textContent: "Loading the paper list…" }));
+  try {
+    papers = (await (await gh("feed/papers.json")).json()).filter(p => p.pdf);
+  } catch (e) {
+    if (e.auth) { localStorage.removeItem(KEY); return showGate(e.message + " Paste a new one."); }
+    return $("list").replaceChildren(el("p", { className: "msg err", textContent: "Could not load the list: " + e.message + " Reload to try again." }));
+  }
+  papers.sort((a, b) => (a.tier > b.tier) - (a.tier < b.tier) || (b.year || 0) - (a.year || 0));
+  const sel = $("field");
+  for (const c of [...new Set(papers.map(p => p.cluster))]) sel.append(el("option", { value: c, textContent: FIELDS[c] || c }));
+  $("top").hidden = false; $("foot").hidden = false;
+  draw();
+  const want = decodeURIComponent(location.hash.slice(1));
+  if (want) read(want);
+}
+
+function draw() {
+  const q = $("q").value.trim().toLowerCase(), f = $("field").value, t = $("tier").value;
+  const list = papers.filter(p => (!f || p.cluster === f) && (!t || p.tier === t) && (p.id === openId ||
+    !q || (p.title + " " + p.authors + " " + p.venue).toLowerCase().includes(q)));
+  const keep = openId && document.getElementById("v-" + openId);   // the open viewer survives a new filter
+  $("list").replaceChildren(...list.map(p => {
+    const btn = el("button", { className: "main", textContent: p.id === openId ? "Close PDF" : "Read PDF" });
+    btn.onclick = () => p.id === openId ? shut() : read(p.id);
+    const card = el("article", { className: "card" + (p.id === openId ? " open" : ""), id: p.id },
+      el("div", { className: "tag" }, el("b", { textContent: FIELDS[p.cluster] || p.cluster }), " · " + (p.tier === "A" ? "Top 20%" : "Top 50%") + " · " + (p.venue || p.year || "")),
+      el("h2", { textContent: p.title }),
+      el("p", { className: "who", textContent: p.authors || "" }),
+      p.summary ? el("p", { className: "sum", textContent: p.summary }) : null,
+      el("div", { className: "row" }, btn));
+    if (p.id === openId && keep) card.append(keep);
+    return card;
+  }));
+  if (!list.length) $("list").append(el("p", { className: "msg", textContent: "No paper matches." }));
+}
+
+function shut() { openId = null; job++; draw(); }
+
+async function read(id) {
+  const p = papers.find(x => x.id === id);
+  if (!p) return $("list").prepend(el("p", { className: "msg err", textContent: "That paper has no PDF in the library yet." }));
+  if (!document.getElementById(id)) { $("q").value = ""; $("field").value = ""; $("tier").value = ""; }
+  openId = id; const mine = ++job;
+  draw();
+  history.replaceState(null, "", "#" + encodeURIComponent(id));
+  const card = document.getElementById(id);
+  const info = el("span", { textContent: "Loading the PDF…" });
+  const save = el("a", { className: "btn", textContent: "Download", hidden: true });
+  const shutBtn = el("button", { textContent: "Close" }); shutBtn.onclick = shut;
+  const pages = el("div");
+  card.append(el("div", { className: "viewer", id: "v-" + id }, el("div", { className: "bar" }, info, save, shutBtn), pages));
+  document.getElementById("v-" + id).scrollIntoView({ block: "start" });
+  try {
+    const bytes = await (await gh("papers/" + p.pdf)).arrayBuffer();
+    if (mine !== job) return;
+    save.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    save.download = p.pdf.split("/").pop(); save.hidden = false;
+    const doc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    if (mine !== job) return;
+    info.textContent = doc.numPages + " pages · " + (bytes.byteLength / 1048576).toFixed(1) + " MB";
+    const first = await doc.getPage(1), v0 = first.getViewport({ scale: 1 });
+    const watch = new IntersectionObserver(seen => seen.forEach(async s => {
+      if (!s.isIntersecting || s.target.dataset.done) return;
+      s.target.dataset.done = 1; watch.unobserve(s.target);
+      const page = await doc.getPage(+s.target.dataset.n);
+      const scale = Math.min(3, s.target.clientWidth * Math.min(devicePixelRatio || 1, 2) / page.getViewport({ scale: 1 }).width);
+      const view = page.getViewport({ scale });
+      s.target.width = view.width; s.target.height = view.height;
+      if (mine === job) page.render({ canvasContext: s.target.getContext("2d"), viewport: view });
+    }), { rootMargin: "900px 0px" });
+    for (let n = 1; n <= doc.numPages; n++) {
+      const c = el("canvas", { className: "page", width: v0.width, height: v0.height });
+      c.dataset.n = n; c.setAttribute("aria-label", "Page " + n);
+      pages.append(c); watch.observe(c);
+    }
+  } catch (e) {
+    if (mine !== job) return;
+    info.textContent = "Could not open the PDF: " + e.message; info.className = "err";
+  }
+}
+
+$("save").onclick = () => { const t = $("tok").value.trim(); if (!t) return; localStorage.setItem(KEY, t); $("tok").value = ""; start(); };
+$("forget").onclick = () => { localStorage.removeItem(KEY); openId = null; job++; showGate("The token was removed from this device."); };
+for (const id of ["q", "field", "tier"]) $(id).oninput = draw;
+addEventListener("hashchange", () => { const w = decodeURIComponent(location.hash.slice(1)); if (w && w !== openId) read(w); });
+start();
+</script>
+</body>
+</html>
