@@ -46,7 +46,7 @@
   <h1>Papers</h1>
   <input id="q" type="search" placeholder="Search title, author, venue" aria-label="Search">
   <select id="field" aria-label="Field"><option value="">All fields</option></select>
-  <select id="tier" aria-label="Tier"><option value="">All tiers</option><option value="A">Top 20%</option><option value="B">Top 50%</option></select>
+  <select id="tier" aria-label="Tier"><option value="">All tiers</option><option value="today">Today's pick</option><option value="A">Top 20%</option><option value="B">Top 50%</option></select>
 </header>
 
 <section id="gate" hidden>
@@ -76,7 +76,7 @@ const API = (LOCAL ? "/mock" : "https://api.github.com") + "/repos/" + REPO + "/
 const KEY = "paper-reader-token";
 const FIELDS = { gan_power: "GaN power", gan_rf_materials: "GaN RF & materials", "3dic": "3DIC", finfet_rf: "FinFET RF", eda_ai_opensource: "EDA & AI" };
 const $ = id => document.getElementById(id);
-let papers = [], openId = null, job = 0;
+let papers = [], all = [], pick = [], openId = null, job = 0;
 if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 
 const token = () => localStorage.getItem(KEY) || "";
@@ -105,38 +105,46 @@ async function start() {
   $("gate").hidden = true;
   $("list").replaceChildren(el("p", { className: "msg", textContent: "Loading the paper list…" }));
   try {
-    papers = (await (await gh("feed/papers.json")).json()).filter(p => p.pdf);
+    all = await (await gh("feed/papers.json")).json();
+    papers = all.filter(p => p.pdf);
   } catch (e) {
     if (e.auth) { localStorage.removeItem(KEY); return showGate(e.message + " Paste a new one."); }
     return $("list").replaceChildren(el("p", { className: "msg err", textContent: "Could not load the list: " + e.message + " Reload to try again." }));
   }
+  // Today's pick: the five papers the widget shows today (its data file holds today's and tomorrow's sets).
+  try {
+    const d = await (await gh("widget_android/data.json")).json(), date = t => new Date(t).toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
+    const gap = Math.max(0, Math.round((Date.parse(date(Date.now())) - Date.parse(date(d.at))) / 86400000)), day = Math.min(gap, Math.max(0, ...d.papers.map(p => p.day || 0)));
+    pick = d.papers.filter(p => (p.day || 0) === day).map(p => all.find(x => x.id === p.id)).filter(Boolean);
+  } catch (e) { pick = []; }
   papers.sort((a, b) => (a.tier > b.tier) - (a.tier < b.tier) || (b.year || 0) - (a.year || 0));
   const sel = $("field");
   for (const c of [...new Set(papers.map(p => p.cluster))]) sel.append(el("option", { value: c, textContent: FIELDS[c] || c }));
   $("top").hidden = false; $("foot").hidden = false;
   draw();
   const want = decodeURIComponent(location.hash.slice(1));
-  if (want) read(want);
+  if (want === "today") { $("tier").value = "today"; draw(); } else if (want) read(want);
 }
 
 function draw() {
   const q = $("q").value.trim().toLowerCase(), f = $("field").value, t = $("tier").value;
-  const list = papers.filter(p => (!f || p.cluster === f) && (!t || p.tier === t) && (p.id === openId ||
+  const list = t === "today" ? pick.filter(p => !f || p.cluster === f) : papers.filter(p => (!f || p.cluster === f) && (!t || p.tier === t) && (p.id === openId ||
     !q || (p.title + " " + p.authors + " " + p.venue).toLowerCase().includes(q)));
   const keep = openId && document.getElementById("v-" + openId);   // the open viewer survives a new filter
   $("list").replaceChildren(...list.map(p => {
-    const btn = el("button", { className: "main", textContent: p.id === openId ? "Close PDF" : "Read PDF" });
+    const btn = el("button", { className: "main", textContent: !p.pdf ? "No PDF yet" : p.id === openId ? "Close PDF" : "Read PDF", disabled: !p.pdf });
+    const doi = !p.pdf && p.doi && !/\s/.test(p.doi) ? el("a", { className: "btn", textContent: "Open paper", href: "https://doi.org/" + p.doi, target: "_blank", rel: "noopener" }) : null;
     btn.onclick = () => p.id === openId ? shut() : read(p.id);
     const card = el("article", { className: "card" + (p.id === openId ? " open" : ""), id: p.id },
       el("div", { className: "tag" }, el("b", { textContent: FIELDS[p.cluster] || p.cluster }), " · " + (p.tier === "A" ? "Top 20%" : "Top 50%") + " · " + (p.venue || p.year || "")),
       el("h2", { textContent: p.title }),
       el("p", { className: "who", textContent: p.authors || "" }),
       p.summary ? el("p", { className: "sum", textContent: p.summary }) : null,
-      el("div", { className: "row" }, btn));
+      el("div", { className: "row" }, btn, doi));
     if (p.id === openId && keep) card.append(keep);
     return card;
   }));
-  if (!list.length) $("list").append(el("p", { className: "msg", textContent: "No paper matches." }));
+  if (!list.length) $("list").append(el("p", { className: "msg", textContent: t === "today" ? "Today's pick is not there yet." : "No paper matches." }));
 }
 
 function shut() { openId = null; job++; draw(); }
@@ -187,7 +195,7 @@ async function read(id) {
 $("save").onclick = () => { const t = $("tok").value.trim(); if (!t) return; localStorage.setItem(KEY, t); $("tok").value = ""; start(); };
 $("forget").onclick = () => { localStorage.removeItem(KEY); openId = null; job++; showGate("The token was removed from this device."); };
 for (const id of ["q", "field", "tier"]) $(id).oninput = draw;
-addEventListener("hashchange", () => { const w = decodeURIComponent(location.hash.slice(1)); if (w && w !== openId) read(w); });
+addEventListener("hashchange", () => { const w = decodeURIComponent(location.hash.slice(1)); if (w === "today") { $("tier").value = "today"; draw(); } else if (w && w !== openId) read(w); });
 start();
 </script>
 </body>
