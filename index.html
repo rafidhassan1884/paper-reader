@@ -23,6 +23,12 @@
   h2 { font-size:17px; line-height:1.3; margin:4px 0 4px; }
   .who { font-size:14px; color:var(--soft); margin:0 0 8px; }
   .sum { font-size:14.5px; margin:0 0 10px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  details.more { margin:0 0 10px; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  details.more > summary { cursor:pointer; padding:10px 0; font-size:14.5px; font-weight:600; color:var(--acc); }
+  details.more h3 { font-size:13px; margin:10px 0 3px; color:var(--soft); font-weight:600; text-transform:none; }
+  details.more p, details.more li { font-size:15px; line-height:1.5; margin:0 0 6px; }
+  details.more ul { margin:0 0 10px; padding-left:20px; }
+  details.more .by { font-size:13px; color:var(--soft); margin:8px 0 10px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; }
   button, a.btn { font:inherit; font-weight:600; font-size:15px; min-height:42px; padding:8px 16px; border-radius:21px; border:1px solid var(--line); background:transparent; color:var(--ink); cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; }
   button.main { background:var(--acc); color:var(--acc-ink); border-color:var(--acc); }
@@ -76,7 +82,8 @@ const API = (LOCAL ? "/mock" : "https://api.github.com") + "/repos/" + REPO + "/
 const KEY = "paper-reader-token";
 const FIELDS = { gan_power: "GaN power", gan_rf_materials: "GaN RF & materials", "3dic": "3DIC", finfet_rf: "FinFET RF", eda_ai_opensource: "EDA & AI" };
 const $ = id => document.getElementById(id);
-let papers = [], all = [], pick = [], openId = null, job = 0;
+let papers = [], all = [], pick = [], notes = {}, openId = null, job = 0;
+const shown = new Set();   // cards whose notes are unfolded
 if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 
 const token = () => localStorage.getItem(KEY) || "";
@@ -107,6 +114,7 @@ async function start() {
   try {
     all = await (await gh("feed/papers.json")).json();
     papers = all.filter(p => p.pdf);
+    try { notes = await (await gh("feed/notes.json")).json(); } catch (e) { notes = {}; }
   } catch (e) {
     if (e.auth) { localStorage.removeItem(KEY); return showGate(e.message + " Paste a new one."); }
     return $("list").replaceChildren(el("p", { className: "msg err", textContent: "Could not load the list: " + e.message + " Reload to try again." }));
@@ -140,11 +148,28 @@ function draw() {
       el("h2", { textContent: p.title }),
       el("p", { className: "who", textContent: p.authors || "" }),
       p.summary ? el("p", { className: "sum", textContent: p.summary }) : null,
+      more(p),
       el("div", { className: "row" }, btn, doi));
     if (p.id === openId && keep) card.append(keep);
     return card;
   }));
   if (!list.length) $("list").append(el("p", { className: "msg", textContent: t === "today" ? "Today's pick is not there yet." : "No paper matches." }));
+}
+
+function more(p) {
+  const n = notes[p.id];
+  if (!n) return null;
+  const d = el("details", { className: "more", open: shown.has(p.id) },
+    el("summary", { textContent: "Abstract, summary and highlights" }),
+    el("h3", { textContent: n.basis === "notes" ? "Abstract (from earlier notes; the paper's own abstract was not on hand)" : "Abstract (full, reworded)" }),
+    el("p", { textContent: n.abstract }),
+    el("h3", { textContent: "Summary" }),
+    el("p", { textContent: n.summary }),
+    el("h3", { textContent: "Key highlights" }),
+    el("ul", {}, ...(n.highlights || []).map(h => el("li", { textContent: h }))),
+    el("p", { className: "by", textContent: "Written by Claude Fable 5.2 from the paper's abstract. Check the PDF before you cite a number." }));
+  d.ontoggle = () => d.open ? shown.add(p.id) : shown.delete(p.id);
+  return d;
 }
 
 function shut() { openId = null; job++; draw(); }
